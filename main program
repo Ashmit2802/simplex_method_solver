@@ -1,0 +1,142 @@
+import sys
+
+class SimplexSolver:
+    """
+    Simplex Method Solver for Linear Programming Problems.
+    Implements Two-Phase Simplex with Bland's Rule for Degeneracy.
+    """
+    def __init__(self, obj_coeffs, constraints, bounds_type, rhs, maximize=True):
+        self.maximize = maximize
+        self.num_vars = len(obj_coeffs)
+        self.num_constraints = len(constraints)
+        self.c = [(-x if maximize else x) for x in obj_coeffs]
+        self.A = [row[:] for row in constraints]
+        self.b = rhs[:]
+        self.bounds_type = bounds_type
+        self.basis = []
+        self.total_vars_p1 = 0
+
+    def _convert_to_standard_form(self):
+        m, n = self.num_constraints, self.num_vars
+        for i in range(m):
+            if self.b[i] < 0:
+                self.b[i] = -self.b[i]
+                self.A[i] = [-x for x in self.A[i]]
+                if self.bounds_type[i] == '<=': self.bounds_type[i] = '>='
+                elif self.bounds_type[i] == '>=': self.bounds_type[i] = '<='
+
+        processed_A = []
+        phase1_obj = [0.0] * (n + m * 2)
+        current_slack_idx = n
+        current_art_idx = n + m
+        self.basis = []
+        
+        for i in range(m):
+            new_row = self.A[i] + [0.0] * (m * 2)
+            if self.bounds_type[i] == '<=':
+                new_row[current_slack_idx] = 1.0
+                self.basis.append(current_slack_idx)
+                current_slack_idx += 1
+            elif self.bounds_type[i] == '>=':
+                new_row[current_slack_idx] = -1.0
+                new_row[current_art_idx] = 1.0
+                self.basis.append(current_art_idx)
+                phase1_obj[current_art_idx] = 1.0
+                current_slack_idx += 1
+                current_art_idx += 1
+            else: # '='
+                new_row[current_art_idx] = 1.0
+                self.basis.append(current_art_idx)
+                phase1_obj[current_art_idx] = 1.0
+                current_art_idx += 1
+            processed_A.append(new_row)
+            
+        self.total_vars_p1 = current_art_idx
+        self.A = [row[:self.total_vars_p1] for row in processed_A]
+        self.phase1_c = phase1_obj[:self.total_vars_p1]
+        self.phase2_c = self.c + [0.0] * (self.total_vars_p1 - n)
+
+    def _build_tableau(self, objective):
+        m, n = self.num_constraints, len(objective)
+        tableau = [[0.0]*(n + 1) for _ in range(m + 1)]
+        for i in range(m):
+            for j in range(n): tableau[i][j] = self.A[i][j]
+            tableau[i][n] = self.b[i]
+        for j in range(n): tableau[m][j] = objective[j]
+        for i, b_idx in enumerate(self.basis):
+            factor = tableau[m][b_idx]
+            for j in range(n + 1): tableau[m][j] -= factor * tableau[i][j]
+        return tableau
+
+    def _pivot(self, tableau, pivot_row, pivot_col):
+        m, n = len(tableau)-1, len(tableau[0])-1
+        val = tableau[pivot_row][pivot_col]
+        for j in range(n + 1): tableau[pivot_row][j] /= val
+        for i in range(m + 1):
+            if i != pivot_row:
+                factor = tableau[i][pivot_col]
+                for j in range(n + 1): tableau[i][j] -= factor * tableau[pivot_row][j]
+        self.basis[pivot_row] = pivot_col
+
+    def _solve_phase(self, tableau):
+        m, n = len(tableau)-1, len(tableau[0])-1
+        while True:
+            pivot_col = -1
+            for j in range(n):
+                if tableau[m][j] < -1e-9:
+                    pivot_col = j; break # Bland's Rule
+            if pivot_col == -1: return "OPTIMAL"
+            
+            pivot_row, min_ratio = -1, float('inf')
+            for i in range(m):
+                if tableau[i][pivot_col] > 1e-9:
+                    ratio = tableau[i][n] / tableau[i][pivot_col]
+                    if ratio < min_ratio:
+                        min_ratio, pivot_row = ratio, i
+            if pivot_row == -1: return "UNBOUNDED"
+            self._pivot(tableau, pivot_row, pivot_col)
+
+    def solve(self):
+        self._convert_to_standard_form()
+        p1_tab = self._build_tableau(self.phase1_c)
+        if self._solve_phase(p1_tab) == "UNBOUNDED": return "UNBOUNDED"
+        if abs(p1_tab[-1][-1]) > 1e-9: return "INFEASIBLE"
+        
+        for i in range(self.num_constraints):
+            for j in range(self.total_vars_p1): self.A[i][j] = p1_tab[i][j]
+            self.b[i] = p1_tab[i][-1]
+            
+        p2_tab = self._build_tableau(self.phase2_c)
+        status = self._solve_phase(p2_tab)
+        if status == "UNBOUNDED": return "UNBOUNDED"
+        
+        res = [0.0] * self.num_vars
+        for i, b_idx in enumerate(self.basis):
+            if b_idx < self.num_vars: res[b_idx] = p2_tab[i][-1]
+        val = -p2_tab[-1][-1] if self.maximize else p2_tab[-1][-1]
+        return {"status": "OPTIMAL", "variables": res, "value": round(val, 4)}
+
+def run_test_suite():
+    test_cases = [
+        ("1. Classic MAX (z=21)", [3, 2], [[1, 1], [2, 1]], ['<=', '<='], [4, 5], True),
+        ("2. MIN with >= (z=9)", [3, 3], [[1, 1]], ['>='], [3], False),
+        ("3. Mixed <=, = (z=25)", [5, 2], [[1, 0], [1, 1]], ['<=', '='], [5, 10], True),
+        ("4. INFEASIBLE", [1, 1], [[1, 1], [1, 1]], ['<=', '>='], [4, 6], True),
+        ("5. UNBOUNDED", [0, 1], [[1, 0]], ['<='], [5], True),
+        ("6. 3-variable MAX (z=110)", [20, 10, 15], [[3, 2, 2], [2, 1, 2], [1, 1, 3]], ['<=', '<=', '<='], [15, 10, 12], True),
+        ("7. Production Planning (z=2320)", [40, 30], [[1, 1], [2, 1]], ['>=', '<='], [20, 80], True),
+        ("8. 3-var MIN Mixed (z=10)", [2, 3, 1], [[1, 1, 1], [1, 0, 0], [0, 1, 0]], ['=', '>=', '<='], [10, 2, 5], False)
+    ]
+
+    print(f"{'TEST CASE':<35} | {'STATUS':<12} | {'RESULT'}")
+    print("-" * 75)
+    for name, obj, A, types, b, max_mode in test_cases:
+        solver = SimplexSolver(obj, A, types, b, max_mode)
+        res = solver.solve()
+        if isinstance(res, str):
+            print(f"{name:<35} | {res:<12} | N/A")
+        else:
+            print(f"{name:<35} | {res['status']:<12} | z={res['value']}, x={res['variables']}")
+
+if __name__ == "__main__":
+    run_test_suite()
